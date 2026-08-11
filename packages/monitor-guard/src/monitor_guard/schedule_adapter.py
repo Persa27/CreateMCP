@@ -1,5 +1,6 @@
 """Parse schedules without executing the jobs they describe."""
 
+import re
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -26,8 +27,11 @@ def _systemd_analyze_runner(argv: list[str]) -> tuple[int, str, str]:
     return completed.returncode, completed.stdout, completed.stderr
 
 
-def _systemd_command(expr: str, count: int = 2) -> list[str]:
-    return ["systemd-analyze", "calendar", f"--iterations={count}", expr]
+def _systemd_command(expr: str, count: int = 2, base: datetime | None = None) -> list[str]:
+    command = ["systemd-analyze", "calendar"]
+    if base is not None:
+        command.append(f"--base-time={base.astimezone(UTC).isoformat()}")
+    return [*command, f"--iterations={count}", expr]
 
 
 def parse_systemd_calendar(
@@ -59,10 +63,10 @@ def next_occurrences(
             raise ValueError("invalid cron expression")
         iterator = croniter(expr, base)
         return [iterator.get_next(datetime).astimezone(UTC) for _ in range(count)]
-    returncode, stdout, _ = systemd_runner(_systemd_command(expr, count))
+    returncode, stdout, _ = systemd_runner(_systemd_command(expr, count, base))
     if returncode != 0:
         raise ValueError("invalid systemd calendar expression")
-    occurrences = _parse_systemd_occurrences(stdout)
+    occurrences = [occurrence for occurrence in _parse_systemd_occurrences(stdout) if occurrence > base.astimezone(UTC)]
     if len(occurrences) < count:
         raise ValueError("systemd-analyze output did not include requested occurrences")
     return occurrences[:count]
@@ -70,9 +74,20 @@ def next_occurrences(
 
 def _parse_systemd_occurrences(output: str) -> list[datetime]:
     occurrences: list[datetime] = []
-    for line in output.splitlines():
-        if not (line.startswith("Next elapse:") or line.startswith("Iter. #")):
+    pattern = re.compile(
+        r"^(?:Next elapse:|Iter\. #\d+:)\s+(?:[A-Za-z]{3}\s+)?"
+        r"(?P<stamp>\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})"
+        r"\s*(?P<zone>Z|UTC|[+-]\d{2}:\d{2})?\s*$"
+    )
+    for raw_line in output.splitlines():
+        match = pattern.match(raw_line.strip())
+        if match is None:
             continue
-        value = line.split(":", maxsplit=1)[1].strip()
-        occurrences.append(datetime.strptime(value, "%a %Y-%m-%d %H:%M:%S %Z").replace(tzinfo=UTC))
+        zone = match.group("zone")
+        timestamp = match.group("stamp").replace(" ", "T")
+        if zone is None:
+            occurrence = datetime.fromisoformat(timestamp).replace(tzinfo=UTC)
+        else:
+            occurrence = datetime.fromisoformat(f"{timestamp}{'+00:00' if zone in {'Z', 'UTC'} else zone}")
+        occurrences.append(occurrence.astimezone(UTC))
     return occurrences

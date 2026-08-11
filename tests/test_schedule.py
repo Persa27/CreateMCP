@@ -78,15 +78,43 @@ def test_next_occurrences_systemd_uses_systemd_analyze_command() -> None:
         return (
             0,
             "Normalized form: *-*-* 12:00:00\n"
-            "Next elapse: Mon 2028-02-29 12:00:00 UTC\n"
-            "Iter. #2: Tue 2028-03-01 12:00:00 UTC\n",
+            "  Next elapse: Mon 2028-02-29 12:00:00 +09:00\n"
+            "  Iter. #2: Tue 2028-03-01 12:00:00 Z\n",
             "",
         )
 
-    occurrences = next_occurrences("*-*-* 12:00:00", "systemd", 2, systemd_runner=runner)
+    base = datetime(2028, 2, 29, 0, 0, tzinfo=UTC)
+    occurrences = next_occurrences("*-*-* 12:00:00", "systemd", 2, after=base, systemd_runner=runner)
 
-    assert seen == [["systemd-analyze", "calendar", "--iterations=2", "*-*-* 12:00:00"]]
+    assert seen == [
+        [
+            "systemd-analyze",
+            "calendar",
+            "--base-time=2028-02-29T00:00:00+00:00",
+            "--iterations=2",
+            "*-*-* 12:00:00",
+        ]
+    ]
     assert occurrences == [
-        datetime(2028, 2, 29, 12, 0, tzinfo=UTC),
+        datetime(2028, 2, 29, 3, 0, tzinfo=UTC),
         datetime(2028, 3, 1, 12, 0, tzinfo=UTC),
     ]
+
+
+def test_systemd_occurrences_exclude_base_time_and_treat_naive_as_utc() -> None:
+    base = datetime(2028, 2, 29, 12, 0, tzinfo=UTC)
+
+    result = next_occurrences(
+        "*-*-* 12:00:00",
+        "systemd",
+        1,
+        after=base,
+        systemd_runner=lambda _: (
+            0,
+            "  Next elapse: Wed 2028-02-29 12:00:00\n"
+            "  Iter. #2: Thu 2028-03-01 12:00:00Z\n",
+            "",
+        ),
+    )
+
+    assert result == [datetime(2028, 3, 1, 12, 0, tzinfo=UTC)]
