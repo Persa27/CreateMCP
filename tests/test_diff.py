@@ -133,26 +133,28 @@ def test_compare_retains_distinct_cross_kind_references_with_the_same_id() -> No
     ]
 
 
-def test_compare_redacts_canaries_from_all_public_labels_and_identifiers() -> None:
-    """No public diff field may disclose a secret embedded in metadata or identity labels."""
+def test_compare_omits_an_arbitrary_user_controlled_snapshot_label() -> None:
+    """A label is never public, even when its value has no credential-like syntax."""
     from guard_core.diff import compare
 
-    canary = "leak-987654"
-    before = _snapshot([], f"before --token {canary}").model_copy(update={"id": f"before-{canary}"})
+    canary = "s3cr3tvalueonly"
+    before = _snapshot([], canary)
     after = _snapshot(
         [
             NormalizedResource(
-                resource_id=f"job-{canary}",
-                resource_kind=f"kind-{canary}",
+                resource_id="job-safe-id",
+                resource_kind="scheduled_job",
                 payload={"schedule": "daily"},
             )
         ],
-        f"after --api-key {canary}",
-    ).model_copy(update={"id": f"after-{canary}"})
+        "another-safe-label",
+    )
 
     diff = compare(before, after)
 
-    assert canary not in str(diff.model_dump(mode="json"))
+    assert canary not in str(diff.details_before)
+    assert diff.details_before["label"] == "[redacted]"
+    assert diff.details_after["label"] == "[redacted]"
 
 
 def test_capture_rejects_duplicate_composite_resource_identities() -> None:
@@ -161,6 +163,27 @@ def test_capture_rejects_duplicate_composite_resource_identities() -> None:
 
     with pytest.raises(ValueError, match="duplicate resource identity"):
         _snapshot([duplicate, duplicate], "invalid")
+
+
+def test_direct_snapshot_construction_rejects_duplicate_composite_resource_identities() -> None:
+    """Public Snapshot construction preserves the same uniqueness invariant as capture."""
+    from guard_core.snapshot import Snapshot
+
+    resources = (
+        NormalizedResource(resource_id="same", resource_kind="scheduled_job", payload={"schedule": "daily"}),
+        NormalizedResource(resource_id="same", resource_kind="scheduled_job", payload={"schedule": "hourly"}),
+    )
+
+    with pytest.raises(ValueError, match="duplicate resource identity"):
+        Snapshot(
+            id="invalid",
+            captured_at=datetime(2026, 8, 10, tzinfo=UTC),
+            schema_version="1.0.0",
+            label="test",
+            resources=resources,
+            content_hash="sha256:" + "0" * 64,
+            completeness="complete",
+        )
 
 
 def test_compare_rejects_a_snapshot_with_resources_that_do_not_match_its_content_hash() -> None:

@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from guard_core.canonical import canonical_json
 from guard_core.models import NormalizedResource
@@ -76,9 +76,23 @@ class Snapshot(BaseModel):
     content_hash: str
     completeness: Literal["complete", "incomplete"]
 
+    @model_validator(mode="after")
+    def _validate_unique_resource_identities(self) -> "Snapshot":
+        """Prevent direct construction from bypassing the snapshot identity invariant."""
+        _validate_unique_resource_identities(self.resources)
+        return self
+
+
+def _validate_unique_resource_identities(resources: tuple[NormalizedResource, ...] | list[NormalizedResource]) -> None:
+    """Reject duplicate product-neutral resource identities before any map can collapse them."""
+    identities = [(resource.resource_kind, resource.resource_id) for resource in resources]
+    if len(identities) != len(set(identities)):
+        raise ValueError("duplicate resource identity")
+
 
 def content_hash_for_resources(resources: tuple[NormalizedResource, ...] | list[NormalizedResource]) -> str:
     """Compute the canonical resource hash used to validate a snapshot's provenance."""
+    _validate_unique_resource_identities(resources)
     ordered = sorted(
         resources,
         key=lambda resource: (
@@ -98,9 +112,7 @@ def capture(
     completeness: Literal["complete", "incomplete"],
 ) -> Snapshot:
     """Capture normalised resources with a canonical SHA-256 content hash."""
-    identities = [(resource.resource_kind, resource.resource_id) for resource in resources]
-    if len(identities) != len(set(identities)):
-        raise ValueError("duplicate resource identity")
+    _validate_unique_resource_identities(resources)
     frozen_resources = [_freeze_resource(resource) for resource in resources]
     frozen_resources.sort(
         key=lambda resource: (

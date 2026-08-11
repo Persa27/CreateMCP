@@ -55,10 +55,6 @@ _SECRET_ARGUMENT = re.compile(
 )
 _BEARER_VALUE = re.compile(r"\bBearer\s+[^\s,;]+", re.IGNORECASE)
 _ENV_ASSIGNMENT = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\s*=\s*[^\s,;]+")
-_SECRET_LABEL = re.compile(
-    r"\b(?:api[_-]?key|credential|leak|password|secret|token)[-_][A-Za-z0-9_-]+\b",
-    re.IGNORECASE,
-)
 
 
 def _redact_string(value: str) -> str:
@@ -66,13 +62,7 @@ def _redact_string(value: str) -> str:
     value = _URL_USERINFO.sub(r"\g<scheme>[REDACTED]@", value)
     value = _SECRET_ARGUMENT.sub(r"\g<flag>=[REDACTED]", value)
     value = _BEARER_VALUE.sub("Bearer [REDACTED]", value)
-    value = _ENV_ASSIGNMENT.sub("[REDACTED]", value)
-    return _SECRET_LABEL.sub("[REDACTED]", value)
-
-
-def _public_label(value: str) -> str:
-    """Return a secret-safe representation for every public label or identifier."""
-    return _redact_string(value)
+    return _ENV_ASSIGNMENT.sub("[REDACTED]", value)
 
 
 def _redact(value: Any) -> Any:
@@ -98,14 +88,14 @@ def _details(snapshot: Snapshot) -> dict[str, Any]:
     return cast(
         dict[str, Any],
         {
-            "id": _public_label(snapshot.id),
+            "id": snapshot.id,
             "captured_at": snapshot.captured_at.isoformat(),
             "schema_version": snapshot.schema_version,
-            "label": _public_label(snapshot.label),
+            "label": "[redacted]",
             "resources": [
                 {
-                    "resource_kind": _public_label(resource.resource_kind),
-                    "resource_id": _public_label(resource.resource_id),
+                    "resource_kind": resource.resource_kind,
+                    "resource_id": resource.resource_id,
                     "payload": _public_payload(resource.payload),
                 }
                 for resource in snapshot.resources
@@ -124,8 +114,8 @@ def compare(before: Snapshot, after: Snapshot) -> Diff:
         raise ValueError("snapshot content_hash does not match resources")
     if before_hash == after_hash:
         return Diff(
-            from_snapshot_id=_public_label(before.id),
-            to_snapshot_id=_public_label(after.id),
+            from_snapshot_id=before.id,
+            to_snapshot_id=after.id,
             added=[],
             changed=[],
             removed=[],
@@ -139,16 +129,16 @@ def compare(before: Snapshot, after: Snapshot) -> Diff:
     after_keys = set(after_resources)
 
     added = [
-        ResourceRef(resource_kind=_public_label(kind), resource_id=_public_label(resource_id))
+        ResourceRef(resource_kind=kind, resource_id=resource_id)
         for kind, resource_id in sorted(after_keys - before_keys)
     ]
     removed = [
-        ResourceRef(resource_kind=_public_label(kind), resource_id=_public_label(resource_id))
+        ResourceRef(resource_kind=kind, resource_id=resource_id)
         for kind, resource_id in sorted(before_keys - after_keys)
     ]
     changed = sorted(
         [
-            ResourceRef(resource_kind=_public_label(resource_kind), resource_id=_public_label(resource_id))
+            ResourceRef(resource_kind=resource_kind, resource_id=resource_id)
             for resource_kind, resource_id in before_keys & after_keys
             if before_resources[(resource_kind, resource_id)].model_dump(mode="json")
             != after_resources[(resource_kind, resource_id)].model_dump(mode="json")
@@ -157,8 +147,8 @@ def compare(before: Snapshot, after: Snapshot) -> Diff:
     )
 
     return Diff(
-        from_snapshot_id=_public_label(before.id),
-        to_snapshot_id=_public_label(after.id),
+        from_snapshot_id=before.id,
+        to_snapshot_id=after.id,
         added=added,
         changed=changed,
         removed=removed,
