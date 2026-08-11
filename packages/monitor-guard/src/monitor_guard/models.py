@@ -2,6 +2,7 @@
 
 from typing import Any, Literal
 
+from guard_core.diff import ResourceRef
 from pydantic import BaseModel, ConfigDict
 
 
@@ -112,9 +113,9 @@ class DiffData(BaseModel):
     kind: Literal["diff"] = "diff"
     from_snapshot_id: str
     to_snapshot_id: str
-    added: list[str]
-    changed: list[str]
-    removed: list[str]
+    added: list[ResourceRef]
+    changed: list[ResourceRef]
+    removed: list[ResourceRef]
 
 
 class HistoryData(BaseModel):

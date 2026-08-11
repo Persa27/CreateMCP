@@ -84,6 +84,9 @@ def capture(
     completeness: Literal["complete", "incomplete"],
 ) -> Snapshot:
     """Capture normalised resources with a canonical SHA-256 content hash."""
+    identities = [(resource.resource_kind, resource.resource_id) for resource in resources]
+    if len(identities) != len(set(identities)):
+        raise ValueError("duplicate resource identity")
     frozen_resources = [_freeze_resource(resource) for resource in resources]
     frozen_resources.sort(
         key=lambda resource: (

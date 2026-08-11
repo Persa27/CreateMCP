@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime
 
+import pytest
+from guard_core.diff import ResourceRef
 from guard_core.models import NormalizedResource
 from guard_core.snapshot import Snapshot, capture
 
@@ -10,8 +12,12 @@ def _snapshot(resources: list[NormalizedResource], label: str) -> Snapshot:
     return capture(resources, label, datetime(2026, 8, 10, tzinfo=UTC), "complete")
 
 
+def _references(items: list[ResourceRef]) -> list[tuple[str, str]]:
+    return [(item.resource_kind, item.resource_id) for item in items]
+
+
 def test_compare_detects_added_removed_and_changed_resource_ids() -> None:
-    """A comparison reports each resource-id state transition exactly once."""
+    """A comparison reports each resource identity transition exactly once."""
     from guard_core.diff import compare
 
     before = _snapshot(
@@ -35,9 +41,9 @@ def test_compare_detects_added_removed_and_changed_resource_ids() -> None:
 
     assert diff.from_snapshot_id == before.id
     assert diff.to_snapshot_id == after.id
-    assert diff.added == ["c"]
-    assert diff.removed == ["a"]
-    assert diff.changed == ["b"]
+    assert _references(diff.added) == [("scheduled_job", "c")]
+    assert _references(diff.removed) == [("scheduled_job", "a")]
+    assert _references(diff.changed) == [("scheduled_job", "b")]
 
 
 def test_compare_distinguishes_resources_with_the_same_id_but_different_kinds() -> None:
@@ -55,8 +61,8 @@ def test_compare_distinguishes_resources_with_the_same_id_but_different_kinds() 
 
     diff = compare(before, after)
 
-    assert diff.added == ["shared"]
-    assert diff.removed == ["shared"]
+    assert _references(diff.added) == [("healthcheck", "shared")]
+    assert _references(diff.removed) == [("scheduled_job", "shared")]
     assert diff.changed == []
 
 
@@ -73,29 +79,82 @@ def test_compare_uses_resource_content_not_snapshot_metadata_to_detect_changes()
     assert diff.changed == []
 
 
-def test_compare_details_do_not_expose_unredacted_credentials() -> None:
-    """Diff details remain safe to render even when source payloads contain a credential."""
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"command": "run --token leak-987654"},
+        {"command": "run --api-key=leak-987654"},
+        {"endpoint": "https://alice:leak-987654@example.test/run"},
+        {"authorization": "Bearer leak-987654"},
+        {"env": {"DEPLOY_KEY": "leak-987654"}},
+        {"command_redacted": "DEPLOY_KEY=leak-987654 run"},
+    ],
+)
+def test_compare_details_do_not_expose_secret_canaries(payload: dict[str, object]) -> None:
+    """Public details remove commands, URL userinfo, auth values, and environment values."""
     from guard_core.diff import compare
 
-    secret = "super-secret-token"
     before = _snapshot(
-        [
-            NormalizedResource(
-                resource_id="backup", resource_kind="scheduled_job", payload={"command": f"run --token={secret}"}
-            )
-        ],
+        [NormalizedResource(resource_id="backup", resource_kind="scheduled_job", payload=payload)],
         "before",
     )
     after = _snapshot(
-        [
-            NormalizedResource(
-                resource_id="backup", resource_kind="scheduled_job", payload={"command": "run --token=[REDACTED]"}
-            )
-        ],
+        [NormalizedResource(resource_id="backup", resource_kind="scheduled_job", payload={"schedule": "daily"})],
         "after",
     )
 
     diff = compare(before, after)
 
-    assert secret not in str(diff.details_before)
-    assert secret not in str(diff.details_after)
+    assert "leak-987654" not in str(diff.details_before)
+    assert "leak-987654" not in str(diff.details_after)
+    assert "command" not in str(diff.details_before)
+    assert "env" not in str(diff.details_before)
+
+
+def test_compare_retains_distinct_cross_kind_references_with_the_same_id() -> None:
+    """Two added resources sharing a display ID remain unambiguous in public output."""
+    from guard_core.diff import compare
+
+    before = _snapshot([], "before")
+    after = _snapshot(
+        [
+            NormalizedResource(resource_id="shared", resource_kind="scheduled_job", payload={"schedule": "daily"}),
+            NormalizedResource(resource_id="shared", resource_kind="healthcheck", payload={"schedule": "daily"}),
+        ],
+        "after",
+    )
+
+    assert _references(compare(before, after).added) == [
+        ("healthcheck", "shared"),
+        ("scheduled_job", "shared"),
+    ]
+
+
+def test_capture_rejects_duplicate_composite_resource_identities() -> None:
+    """Capture refuses an ambiguous snapshot instead of letting diff silently overwrite it."""
+    duplicate = NormalizedResource(resource_id="shared", resource_kind="scheduled_job", payload={"schedule": "daily"})
+
+    with pytest.raises(ValueError, match="duplicate resource identity"):
+        _snapshot([duplicate, duplicate], "invalid")
+
+
+def test_compare_treats_matching_content_hashes_as_unchanged() -> None:
+    """A matching trusted snapshot hash is the fast path before field-level comparison."""
+    from guard_core.diff import compare
+
+    before = _snapshot(
+        [NormalizedResource(resource_id="backup", resource_kind="scheduled_job", payload={"schedule": "daily"})],
+        "before",
+    )
+    inconsistent_after = before.model_copy(
+        update={
+            "id": "later",
+            "resources": (
+                NormalizedResource(resource_id="backup", resource_kind="scheduled_job", payload={"schedule": "hourly"}),
+            ),
+        }
+    )
+
+    diff = compare(before, inconsistent_after)
+
+    assert diff.changed == []

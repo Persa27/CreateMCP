@@ -1,6 +1,7 @@
 from uuid import uuid4
 
 import pytest
+from guard_core.diff import ResourceRef
 from guard_core.models import Finding, NormalizedResource, RunResult
 from monitor_guard.models import (
     ApplyData,
@@ -108,9 +109,9 @@ def test_monitor_guard_response_payloads_round_trip_with_discriminating_kinds() 
         DiffData(
             from_snapshot_id="snapshot-1",
             to_snapshot_id="snapshot-2",
-            added=["job:new"],
-            changed=["job:changed"],
-            removed=["job:removed"],
+            added=[ResourceRef(resource_kind="scheduled_job", resource_id="new")],
+            changed=[ResourceRef(resource_kind="scheduled_job", resource_id="changed")],
+            removed=[ResourceRef(resource_kind="scheduled_job", resource_id="removed")],
         ),
         HistoryData(events=[{"event": "snapshot"}]),
         GraceData(job_id=job.id, interval_seconds=86400, grace_seconds=3600, rationale="daily schedule"),
