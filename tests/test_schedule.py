@@ -20,16 +20,28 @@ def test_parse_cron_unknown() -> None:
     assert result == {"status": "unknown", "expression": "@reboot"}
 
 
+def test_parse_cron_recurring_alias_is_ok() -> None:
+    assert parse_cron_expression("@daily")["status"] == "ok"
+
+
 def test_parse_systemd_valid() -> None:
-    result = parse_systemd_calendar("Mon *-*-* 00:00:00")
+    result = parse_systemd_calendar(
+        "Mon *-*-* 00:00:00", runner=lambda _: (0, "Normalized form: Mon *-*-* 00:00:00", "")
+    )
 
     assert result == {"status": "ok", "expression": "Mon *-*-* 00:00:00"}
 
 
 def test_parse_systemd_unknown_for_unparseable_expression() -> None:
-    result = parse_systemd_calendar("not a calendar")
+    result = parse_systemd_calendar("Mon 99:99:99", runner=lambda _: (1, "", "invalid calendar"))
 
-    assert result == {"status": "unknown", "expression": "not a calendar"}
+    assert result == {"status": "unknown", "expression": "Mon 99:99:99"}
+
+
+def test_parse_systemd_unknown_when_success_output_is_unparseable() -> None:
+    result = parse_systemd_calendar("Mon *-*-* 00:00:00", runner=lambda _: (0, "garbled", ""))
+
+    assert result == {"status": "unknown", "expression": "Mon *-*-* 00:00:00"}
 
 
 def test_next_occurrences_cron_utc() -> None:
@@ -58,17 +70,23 @@ def test_next_occurrences_rejects_naive_base() -> None:
         next_occurrences("0 12 * * *", "cron", 1, after=datetime(2026, 8, 10))
 
 
-def test_next_occurrences_systemd_delegates_to_injected_runner() -> None:
-    base = datetime(2026, 8, 10, 0, 0, tzinfo=UTC)
-    expected = [
-        datetime(2026, 8, 10, 12, 0, tzinfo=UTC),
-        datetime(2026, 8, 11, 12, 0, tzinfo=UTC),
+def test_next_occurrences_systemd_uses_systemd_analyze_command() -> None:
+    seen: list[list[str]] = []
+
+    def runner(argv: list[str]) -> tuple[int, str, str]:
+        seen.append(argv)
+        return (
+            0,
+            "Normalized form: *-*-* 12:00:00\n"
+            "Next elapse: Mon 2028-02-29 12:00:00 UTC\n"
+            "Iter. #2: Tue 2028-03-01 12:00:00 UTC\n",
+            "",
+        )
+
+    occurrences = next_occurrences("*-*-* 12:00:00", "systemd", 2, systemd_runner=runner)
+
+    assert seen == [["systemd-analyze", "calendar", "--iterations=2", "*-*-* 12:00:00"]]
+    assert occurrences == [
+        datetime(2028, 2, 29, 12, 0, tzinfo=UTC),
+        datetime(2028, 3, 1, 12, 0, tzinfo=UTC),
     ]
-
-    def systemd_runner(expression: str, count: int, after: datetime) -> list[datetime]:
-        assert expression == "*-*-* 12:00:00"
-        assert count == 2
-        assert after == base
-        return expected
-
-    assert next_occurrences("*-*-* 12:00:00", "systemd", 2, after=base, systemd_runner=systemd_runner) == expected

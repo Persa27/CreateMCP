@@ -95,17 +95,33 @@ class CronJobSource:
         self._owner = owner
 
     def read(self, scope: str | None) -> SourceReadResult:
-        if scope not in (None, "user"):
-            return SourceReadResult([], [])
+        results: list[SourceReadResult] = []
+        if scope in (None, "user"):
+            results.append(self._read_user())
+        if scope in (None, "system"):
+            results.extend((self._read_system_file("/etc/crontab"), self._read_system_directory()))
+        return _combine_reads(results)
+
+    def _read_user(self) -> SourceReadResult:
         result = self._runner(["crontab", "-l"])
         if result.returncode == 0:
-            return SourceReadResult(
-                parse_cron_text(result.stdout, scope="user", owner=self._owner, source="user_crontab"), []
-            )
+            jobs = parse_cron_text(result.stdout, scope="user", owner=self._owner, source="user_crontab")
+            return SourceReadResult(jobs, [])
         if result.returncode == 1 and "no crontab" in result.stderr.lower():
             return SourceReadResult([], [])
-        reason = result.stderr.strip() or "read failed"
-        return SourceReadResult([], [f"user_crontab: {reason}"])
+        return SourceReadResult([], [f"user_crontab: {result.stderr.strip() or 'read failed'}"])
+
+    def _read_system_file(self, path: str) -> SourceReadResult:
+        result = self._runner(["cat", path])
+        if result.returncode != 0:
+            return SourceReadResult([], [f"system_cron:{path}: {result.stderr.strip() or 'read failed'}"])
+        return SourceReadResult(parse_system_cron_text(result.stdout, source=path), [])
+
+    def _read_system_directory(self) -> SourceReadResult:
+        result = self._runner(["find", "/etc/cron.d", "-maxdepth", "1", "-type", "f", "-exec", "cat", "{}", "+"])
+        if result.returncode != 0:
+            return SourceReadResult([], [f"system_cron:/etc/cron.d: {result.stderr.strip() or 'read failed'}"])
+        return SourceReadResult(parse_system_cron_text(result.stdout, source="/etc/cron.d"), [])
 
 
 class SystemdTimerSource:
@@ -115,7 +131,13 @@ class SystemdTimerSource:
         self._runner = runner
 
     def read(self, scope: str | None) -> SourceReadResult:
-        selected: Literal["user", "system"] = "user" if scope == "user" else "system"
+        if scope is None:
+            selected_scopes: list[Literal["user", "system"]] = ["user", "system"]
+        else:
+            selected_scopes = ["user"] if scope == "user" else ["system"]
+        return _combine_reads([self._read_selected(selected) for selected in selected_scopes])
+
+    def _read_selected(self, selected: Literal["user", "system"]) -> SourceReadResult:
         argv = ["systemctl", "list-timers", "--all", "--no-legend", "--plain"]
         if selected == "user":
             argv.insert(1, "--user")
@@ -130,6 +152,9 @@ class SystemdTimerSource:
             if len(fields) < 2:
                 continue
             unit = fields[-2]
+            enablement = self._runner(["systemctl", *( ["--user"] if selected == "user" else []), "is-enabled", unit])
+            if enablement.returncode != 0 and enablement.stderr.strip():
+                return SourceReadResult([], [f"systemd_{selected}: {unit} enablement: {enablement.stderr.strip()}"])
             jobs.append(
                 Job(
                     id=_job_id("systemd", selected, selected, unit, unit),
@@ -139,7 +164,7 @@ class SystemdTimerSource:
                     source=unit,
                     schedule="unknown",
                     command_redacted="[REDACTED_COMMAND]",
-                    enabled=True,
+                    enabled=enablement.returncode == 0 and enablement.stdout.strip().startswith("enabled"),
                     parse_status="unknown",
                 )
             )
@@ -177,3 +202,37 @@ def discover_jobs(
     jobs = sorted((job for read in reads for job in read.jobs), key=lambda job: (job.kind, job.id))
     incomplete_reasons = [reason for read in reads for reason in read.incomplete_reasons]
     return DiscoveryResult(jobs, incomplete_reasons)
+
+
+def parse_system_cron_text(text: str, *, source: str) -> list[Job]:
+    jobs: list[Job] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" in line.split(maxsplit=1)[0]:
+            continue
+        fields = line.split(maxsplit=6)
+        if len(fields) < 7:
+            continue
+        schedule, owner, command = " ".join(fields[:5]), fields[5], fields[6]
+        logical_key = hashlib.sha256(command.encode()).hexdigest()
+        jobs.append(
+            Job(
+                id=_job_id("cron", "system", owner, source, logical_key),
+                kind="cron",
+                scope="system",
+                owner=owner,
+                source=source,
+                schedule=schedule,
+                command_redacted="[REDACTED_COMMAND]",
+                enabled=True,
+                parse_status=parse_cron_expression(schedule)["status"],
+            )
+        )
+    return jobs
+
+
+def _combine_reads(reads: list[SourceReadResult]) -> SourceReadResult:
+    return SourceReadResult(
+        [job for read in reads for job in read.jobs],
+        [reason for read in reads for reason in read.incomplete_reasons],
+    )

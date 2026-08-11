@@ -19,3 +19,6 @@ dist/
 
 # Coverage output
 .coverage
+
+# Agent task state and local delivery reports
+.superpowers/

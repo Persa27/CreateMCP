@@ -1,12 +1,13 @@
 """Parse schedules without executing the jobs they describe."""
 
+import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 from croniter import croniter  # type: ignore[import-untyped]
 
-SystemdOccurrenceRunner = Callable[[str, int, datetime], list[datetime]]
+SystemdCommandRunner = Callable[[list[str]], tuple[int, str, str]]
 
 
 def parse_cron_expression(expr: str) -> dict[str, Any]:
@@ -16,17 +17,26 @@ def parse_cron_expression(expr: str) -> dict[str, Any]:
     occurrence and must be surfaced to the product as ``unknown_schedule``.
     """
 
-    status = "ok" if not expr.startswith("@") and croniter.is_valid(expr) else "unknown"
+    status = "ok" if expr != "@reboot" and croniter.is_valid(expr) else "unknown"
     return {"status": status, "expression": expr}
 
 
-def parse_systemd_calendar(expr: str) -> dict[str, Any]:
-    """Return a conservative parse status for a systemd calendar expression."""
+def _systemd_analyze_runner(argv: list[str]) -> tuple[int, str, str]:
+    completed = subprocess.run(argv, check=False, capture_output=True, text=True)
+    return completed.returncode, completed.stdout, completed.stderr
 
-    fields = expr.split()
-    has_time = any(":" in field and any(character.isdigit() for character in field) for field in fields)
-    has_date_or_day = any("*" in field or "-" in field or field[:3].isalpha() for field in fields)
-    status = "ok" if bool(expr.strip()) and has_time and has_date_or_day else "unknown"
+
+def _systemd_command(expr: str, count: int = 2) -> list[str]:
+    return ["systemd-analyze", "calendar", f"--iterations={count}", expr]
+
+
+def parse_systemd_calendar(
+    expr: str, runner: SystemdCommandRunner = _systemd_analyze_runner
+) -> dict[str, Any]:
+    """Validate a systemd calendar using systemd's production parser."""
+
+    returncode, stdout, _ = runner(_systemd_command(expr))
+    status = "ok" if returncode == 0 and "Normalized form:" in stdout else "unknown"
     return {"status": status, "expression": expr}
 
 
@@ -35,7 +45,7 @@ def next_occurrences(
     schedule_type: Literal["cron", "systemd"],
     count: int,
     after: datetime | None = None,
-    systemd_runner: SystemdOccurrenceRunner | None = None,
+    systemd_runner: SystemdCommandRunner = _systemd_analyze_runner,
 ) -> list[datetime]:
     """Return future UTC occurrences using croniter or an injected systemd adapter."""
 
@@ -49,6 +59,20 @@ def next_occurrences(
             raise ValueError("invalid cron expression")
         iterator = croniter(expr, base)
         return [iterator.get_next(datetime).astimezone(UTC) for _ in range(count)]
-    if systemd_runner is None:
-        raise ValueError("systemd_runner is required for systemd schedules")
-    return [occurrence.astimezone(UTC) for occurrence in systemd_runner(expr, count, base)]
+    returncode, stdout, _ = systemd_runner(_systemd_command(expr, count))
+    if returncode != 0:
+        raise ValueError("invalid systemd calendar expression")
+    occurrences = _parse_systemd_occurrences(stdout)
+    if len(occurrences) < count:
+        raise ValueError("systemd-analyze output did not include requested occurrences")
+    return occurrences[:count]
+
+
+def _parse_systemd_occurrences(output: str) -> list[datetime]:
+    occurrences: list[datetime] = []
+    for line in output.splitlines():
+        if not (line.startswith("Next elapse:") or line.startswith("Iter. #")):
+            continue
+        value = line.split(":", maxsplit=1)[1].strip()
+        occurrences.append(datetime.strptime(value, "%a %Y-%m-%d %H:%M:%S %Z").replace(tzinfo=UTC))
+    return occurrences

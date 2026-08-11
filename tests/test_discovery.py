@@ -50,7 +50,10 @@ def test_systemd_source_reads_user_timers() -> None:
 
     result = SystemdTimerSource(runner).read("user")
 
-    assert seen == [["systemctl", "--user", "list-timers", "--all", "--no-legend", "--plain"]]
+    assert seen == [
+        ["systemctl", "--user", "list-timers", "--all", "--no-legend", "--plain"],
+        ["systemctl", "--user", "is-enabled", "backup.timer"],
+    ]
     assert len(result.jobs) == 1
     assert result.jobs[0].source == "backup.timer"
     assert result.jobs[0].parse_status == "unknown"
@@ -77,3 +80,51 @@ def test_factory_is_used_when_sources_are_not_supplied() -> None:
 
     assert result.jobs == []
     assert result.incomplete_reasons == []
+
+
+def test_default_scope_reads_user_and_system_scheduler_scopes() -> None:
+    seen: list[list[str]] = []
+
+    def runner(argv: list[str]) -> CommandResult:
+        seen.append(argv)
+        if argv == ["crontab", "-l"]:
+            return CommandResult(1, "", "no crontab for alice")
+        if argv == ["cat", "/etc/crontab"]:
+            return CommandResult(0, "0 * * * * root /usr/bin/backup", "")
+        if argv[:2] == ["find", "/etc/cron.d"]:
+            return CommandResult(0, "", "")
+        if "list-timers" in argv:
+            return CommandResult(0, "", "")
+        return CommandResult(0, "enabled", "")
+
+    result = discover_jobs(sources=build_default_sources(runner))
+
+    assert len(result.jobs) == 1
+    assert result.jobs[0].scope == "system"
+    assert ["systemctl", "--user", "list-timers", "--all", "--no-legend", "--plain"] in seen
+    assert ["systemctl", "list-timers", "--all", "--no-legend", "--plain"] in seen
+    assert ["cat", "/etc/crontab"] in seen
+
+
+def test_systemd_timer_enabled_state_comes_from_is_enabled() -> None:
+    def runner(argv: list[str]) -> CommandResult:
+        if "list-timers" in argv:
+            return CommandResult(0, "Mon 2026-08-10 12:00:00 UTC  1h left  backup.timer backup.service", "")
+        return CommandResult(1, "disabled", "")
+
+    result = SystemdTimerSource(runner).read("system")
+
+    assert result.jobs[0].enabled is False
+    assert result.incomplete_reasons == []
+
+
+def test_systemd_timer_enablement_lookup_failure_is_incomplete() -> None:
+    def runner(argv: list[str]) -> CommandResult:
+        if "list-timers" in argv:
+            return CommandResult(0, "Mon 2026-08-10 12:00:00 UTC  1h left  backup.timer backup.service", "")
+        return CommandResult(1, "", "Failed to connect to bus")
+
+    result = SystemdTimerSource(runner).read("system")
+
+    assert result.jobs == []
+    assert result.incomplete_reasons == ["systemd_system: backup.timer enablement: Failed to connect to bus"]
