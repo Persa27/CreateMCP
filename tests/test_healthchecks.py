@@ -76,6 +76,15 @@ def test_transient_response_retries_twice_with_one_then_two_second_backoff(httpx
     assert waits == [1.0, 2.0]
 
 
+def test_self_referential_next_page_fails_without_repeating_the_request(httpx_mock: object) -> None:
+    mock = httpx_mock
+    page = "https://healthchecks.example/api/v3/checks/"
+    mock.add_response(url=page, json={"checks": [], "next": page})  # type: ignore[attr-defined]
+
+    with pytest.raises(HealthchecksTransportError, match="pagination cycle"):
+        HealthchecksAdapter("https://healthchecks.example", "key").list_checks()
+
+
 def test_rejects_non_https_endpoint_before_sending_secret() -> None:
     with pytest.raises(ValueError, match="HTTPS"):
         HealthchecksAdapter("http://healthchecks.example", "key")

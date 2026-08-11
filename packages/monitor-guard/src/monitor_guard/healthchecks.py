@@ -48,7 +48,11 @@ class HealthchecksAdapter:
         try:
             url = f"{self._base_url}/api/v3/checks/"
             checks: list[Check] = []
+            visited_urls: set[str] = set()
             while url:
+                if url in visited_urls:
+                    raise HealthchecksTransportError("Healthchecks API pagination cycle detected")
+                visited_urls.add(url)
                 payload = self._get_page(client, url)
                 raw_checks = payload.get("checks", [])
                 if not isinstance(raw_checks, list):

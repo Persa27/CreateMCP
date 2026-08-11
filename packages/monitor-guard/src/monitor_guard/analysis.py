@@ -40,7 +40,13 @@ def _check_resource(check: Check) -> NormalizedResource:
 def _candidate_checks(job: Job, checks: list[Check]) -> tuple[list[Check], list[Check]]:
     tag = f"monitorguard:{job.id}"
     tagged = [check for check in checks if tag in check.tags]
-    fallback = [check for check in checks if check.name.strip() == job.id.strip() and check.schedule == job.schedule]
+    fallback = [
+        check
+        for check in checks
+        if not any(candidate_tag.startswith("monitorguard:") for candidate_tag in check.tags)
+        and check.name.strip() == job.id.strip()
+        and check.schedule == job.schedule
+    ]
     return tagged, fallback
 
 

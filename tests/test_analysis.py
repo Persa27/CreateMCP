@@ -48,6 +48,18 @@ def test_name_schedule_single_match_monitors_job_without_tag() -> None:
     assert find_unmonitored([job], [check], {"unmonitored_severity": "high"}) == []
 
 
+def test_explicit_tag_for_another_job_cannot_be_used_as_name_schedule_fallback() -> None:
+    backup = _job()
+    other = _job(job_id="other")
+    explicitly_owned = _check(tags=["monitorguard:other"])
+
+    assert match_by_name_schedule([backup], [explicitly_owned]) == {}
+    findings = find_unmonitored([backup, other], [explicitly_owned], {})
+
+    assert [(finding.type, finding.resource_id) for finding in findings] == [("unmonitored", "backup")]
+    assert find_orphaned([backup, other], [explicitly_owned], {}) == []
+
+
 def test_no_match_produces_unmonitored_finding_with_policy_severity() -> None:
     findings = find_unmonitored([_job()], [_check(name="other")], {"unmonitored_severity": "high"})
 
