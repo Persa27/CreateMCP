@@ -40,7 +40,7 @@ class Finding(BaseModel):
 
 
 class RunResult(BaseModel, Generic[DataT]):  # noqa: UP046 - public contract names DataT explicitly.
-    """The immutable envelope returned by every product-facing command."""
+    """A shallowly frozen envelope returned by every product-facing command."""
 
     model_config = ConfigDict(frozen=True)
 

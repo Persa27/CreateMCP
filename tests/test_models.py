@@ -2,7 +2,21 @@ from uuid import uuid4
 
 import pytest
 from guard_core.models import Finding, NormalizedResource, RunResult
-from monitor_guard.models import Check, EmptyData, Job, JobsData, PlanData, PlanItem, StatusData
+from monitor_guard.models import (
+    ApplyData,
+    Check,
+    ChecksData,
+    DiffData,
+    EmptyData,
+    GraceData,
+    HistoryData,
+    Job,
+    JobsData,
+    PlanData,
+    PlanItem,
+    SnapshotData,
+    StatusData,
+)
 from pydantic import ValidationError
 
 
@@ -36,8 +50,8 @@ def test_finding_rejects_an_unknown_severity() -> None:
         )
 
 
-def test_run_result_is_immutable() -> None:
-    """Changing a result after evaluation could desynchronise its rendered reports."""
+def test_run_result_rejects_field_reassignment() -> None:
+    """Changing a result's envelope after evaluation could desynchronise reports."""
     result = RunResult(
         schema_version="1.0.0",
         run_id=uuid4(),
@@ -62,7 +76,7 @@ def test_normalized_resource_preserves_product_agnostic_payload() -> None:
     assert resource.payload == {"schedule": "daily"}
 
 
-def test_monitor_guard_response_models_have_discriminating_kinds() -> None:
+def test_monitor_guard_response_payloads_round_trip_with_discriminating_kinds() -> None:
     job = Job(
         id="cron:daily-backup",
         kind="cron",
@@ -83,11 +97,37 @@ def test_monitor_guard_response_models_have_discriminating_kinds() -> None:
         last_ping_at=None,
         tags=[],
     )
-    plan = PlanData(
-        items=[PlanItem(job_id=job.id, operation="create_check", schedule=job.schedule, grace_seconds=3600)]
-    )
+    plan_item = PlanItem(job_id=job.id, operation="create_check", schedule=job.schedule, grace_seconds=3600)
+    payloads = [
+        JobsData(jobs=[job]),
+        ChecksData(checks=[check]),
+        StatusData(discovered=1, monitored=0, unmonitored=1, unknown=0, incomplete=0),
+        PlanData(items=[plan_item.model_dump(mode="json")]),
+        EmptyData(),
+        SnapshotData(snapshot_id="snapshot-1", content_hash="a" * 64),
+        DiffData(
+            from_snapshot_id="snapshot-1",
+            to_snapshot_id="snapshot-2",
+            added=["job:new"],
+            changed=["job:changed"],
+            removed=["job:removed"],
+        ),
+        HistoryData(events=[{"event": "snapshot"}]),
+        GraceData(job_id=job.id, interval_seconds=86400, grace_seconds=3600, rationale="daily schedule"),
+        ApplyData(apply=True, planned=1, created=1, skipped=0),
+    ]
 
-    assert JobsData(jobs=[job]).kind == "jobs"
-    assert check.name == "daily-backup"
-    assert StatusData(discovered=1, monitored=0, unmonitored=1, unknown=0, incomplete=0).kind == "status"
-    assert plan.kind == "plan"
+    for payload in payloads:
+        dumped = payload.model_dump(mode="json")
+        assert dumped["kind"] == payload.kind
+        assert type(payload).model_validate(dumped) == payload
+
+    plan = PlanData(items=[plan_item.model_dump(mode="json")])
+    assert plan.items == [
+        {
+            "job_id": "cron:daily-backup",
+            "operation": "create_check",
+            "schedule": "0 2 * * *",
+            "grace_seconds": 3600,
+        }
+    ]

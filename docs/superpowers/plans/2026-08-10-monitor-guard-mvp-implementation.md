@@ -457,7 +457,10 @@ class PlanItem(BaseModel):
 
 class PlanData(BaseModel):
     kind: Literal["plan"] = "plan"
-    items: list[PlanItem]
+    items: list[dict[str, Any]]
+
+# PlanItem is an input adapter; serialize it with model_dump(mode="json")
+# before assigning it to PlanData.items.
 
 class EmptyData(BaseModel):
     kind: Literal["empty"] = "empty"
@@ -1542,7 +1545,7 @@ class MonitorGuardService:
             run_id=self._run_id_factory(),
             status="complete",
             incomplete_reasons=[],
-            data=PlanData(items=[PlanItem(job_id=f.resource_id, operation="create_check", schedule=jobs_by_id[f.resource_id].schedule, grace_seconds=3600) for f in findings]),
+            data=PlanData(items=[PlanItem(job_id=f.resource_id, operation="create_check", schedule=jobs_by_id[f.resource_id].schedule, grace_seconds=3600).model_dump(mode="json") for f in findings]),
             findings=findings,
             exit_code=1 if findings else 0,
         )
@@ -1575,7 +1578,7 @@ class MonitorGuardService:
             run_id=self._run_id_factory(),
             status="complete",
             incomplete_reasons=[],
-            data=PlanData(items=[PlanItem(job_id=job_id, operation="create_check", schedule=jobs[job_id].schedule, grace_seconds=3600) for job_id in missing]),
+            data=PlanData(items=[PlanItem(job_id=job_id, operation="create_check", schedule=jobs[job_id].schedule, grace_seconds=3600).model_dump(mode="json") for job_id in missing]),
             findings=[],
             exit_code=0,
         )

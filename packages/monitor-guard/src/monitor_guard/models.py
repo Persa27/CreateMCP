@@ -1,6 +1,6 @@
 """MonitorGuard-specific discovery and response payloads."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -78,12 +78,12 @@ class PlanItem(BaseModel):
 
 
 class PlanData(BaseModel):
-    """Response data for a proposed change plan."""
+    """Response data for a proposed change plan with canonical JSON object items."""
 
     model_config = ConfigDict(frozen=True)
 
     kind: Literal["plan"] = "plan"
-    items: list[PlanItem]
+    items: list[dict[str, Any]]
 
 
 class EmptyData(BaseModel):
@@ -92,3 +92,59 @@ class EmptyData(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     kind: Literal["empty"] = "empty"
+
+
+class SnapshotData(BaseModel):
+    """Response data identifying a captured snapshot."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["snapshot"] = "snapshot"
+    snapshot_id: str
+    content_hash: str
+
+
+class DiffData(BaseModel):
+    """Response data describing a comparison between two snapshots."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["diff"] = "diff"
+    from_snapshot_id: str
+    to_snapshot_id: str
+    added: list[str]
+    changed: list[str]
+    removed: list[str]
+
+
+class HistoryData(BaseModel):
+    """Response data containing ordered history event payloads."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["history"] = "history"
+    events: list[dict[str, Any]]
+
+
+class GraceData(BaseModel):
+    """Response data containing a recommended monitoring grace period."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["grace"] = "grace"
+    job_id: str
+    interval_seconds: int
+    grace_seconds: int
+    rationale: str
+
+
+class ApplyData(BaseModel):
+    """Response data recording the outcome of an explicitly applied plan."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["apply"] = "apply"
+    apply: bool
+    planned: int
+    created: int
+    skipped: int
