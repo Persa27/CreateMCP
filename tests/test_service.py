@@ -155,3 +155,49 @@ def test_apply_executes_write_only_for_requested_unmonitored_job(tmp_path: objec
 
     assert result.status == "complete"
     assert writes == ["backup"]
+
+
+@pytest.mark.parametrize("adapter", [run_cli_command, run_mcp_tool])
+def test_public_adapters_never_return_exception_text(
+    tmp_path: object, adapter: object
+) -> None:
+    """Replacing the public error diagnostic with raw exception text must fail this test."""
+    secret = "review-secret-should-not-be-output"
+    service = MonitorGuardService(
+        discovery_adapter=lambda **_: (_ for _ in ()).throw(RuntimeError(secret)),
+        healthchecks_adapter=lambda **_: [],
+        db_path=tmp_path / "test.db",  # type: ignore[operator]
+    )
+
+    result = adapter(service, "discover_jobs")  # type: ignore[operator]
+
+    assert result.status == "error"
+    assert result.exit_code == 2
+    assert result.incomplete_reasons == ["MonitorGuard operation failed"]
+    assert secret not in result.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("discovered", "job_id"),
+    [
+        (DiscoveryResult([_job()], ["system cron unavailable"]), "backup"),
+        (DiscoveryResult([_job("unknown").model_copy(update={"parse_status": "unknown"})], []), "unknown"),
+    ],
+)
+def test_apply_blocks_unreliable_discovery_without_writes(
+    tmp_path: object, discovered: DiscoveryResult, job_id: str
+) -> None:
+    """Removing either apply safety gate must fail this test."""
+    writes: list[str] = []
+    service = MonitorGuardService(
+        discovery_adapter=lambda **_: discovered,
+        healthchecks_adapter=lambda **_: [],
+        healthchecks_create_adapter=lambda job, **_kwargs: writes.append(job.id),
+        db_path=tmp_path / "test.db",  # type: ignore[operator]
+    )
+
+    result = service.create_missing_check(job_ids=[job_id], apply=True)
+
+    assert result.status == "error"
+    assert result.exit_code == 2
+    assert writes == []

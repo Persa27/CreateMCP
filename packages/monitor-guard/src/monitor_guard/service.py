@@ -1,5 +1,6 @@
 """Application service shared by the CLI and MCP adapters."""
 
+import logging
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -13,7 +14,7 @@ from guard_core.models import Finding, RunResult
 from monitor_guard.analysis import find_orphaned as analyse_orphaned
 from monitor_guard.analysis import find_unmonitored as analyse_unmonitored
 from monitor_guard.discovery import DiscoveryResult, discover_jobs
-from monitor_guard.healthchecks import HealthchecksAdapter
+from monitor_guard.healthchecks import HealthchecksAdapter, HealthchecksAuthenticationError, HealthchecksTransportError
 from monitor_guard.models import (
     ChecksData,
     EmptyData,
@@ -29,6 +30,7 @@ RunIdFactory = Callable[[], UUID]
 DiscoveryAdapter = Callable[..., DiscoveryResult]
 ChecksAdapter = Callable[..., list[Any]]
 CreateCheckAdapter = Callable[..., Any]
+_LOGGER = logging.getLogger(__name__)
 
 
 class MonitorGuardService:
@@ -170,6 +172,10 @@ class MonitorGuardService:
             selected_ids = list(dict.fromkeys(job_ids))
             plan = self._plan_data([jobs[job_id] for job_id in selected_ids], [])
             if apply:
+                if discovered.incomplete_reasons:
+                    raise RuntimeError("apply requires a complete discovery result")
+                if any(jobs[job_id].parse_status != "ok" for job_id in selected_ids):
+                    raise RuntimeError("apply requires parseable schedules")
                 self._require_pro()
                 if self._create_check is None:
                     raise RuntimeError("healthchecks_create_adapter is required for apply")
@@ -263,12 +269,24 @@ class MonitorGuardService:
         )
 
     def _error_result(self, error: Exception) -> RunResult[Any]:
+        _LOGGER.debug("MonitorGuard operation failed: %s", type(error).__name__)
         return RunResult(
             schema_version="1.0.0",
             run_id=self._run_id_factory(),
             status="error",
-            incomplete_reasons=[str(error)],
+            incomplete_reasons=[self._public_error_reason(error)],
             data=EmptyData(),
             findings=[],
             exit_code=2,
         )
+
+    @staticmethod
+    def _public_error_reason(error: Exception) -> str:
+        """Map internal errors to a small public allow-list without message text."""
+        if isinstance(error, HealthchecksAuthenticationError):
+            return "Healthchecks authentication failed"
+        if isinstance(error, HealthchecksTransportError):
+            return "Healthchecks service is unavailable"
+        if isinstance(error, (KeyError, ValueError)):
+            return "MonitorGuard input or configuration is invalid"
+        return "MonitorGuard operation failed"
