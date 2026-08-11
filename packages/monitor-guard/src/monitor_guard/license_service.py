@@ -57,12 +57,14 @@ class LicenseService:
             return False
         payload, cached_at = cached
         valid_signature = verify_entitlement_signature(payload, self._public_key_pem)
-        active_entitlement = is_unexpired_pro(payload, self._clock())
+        now = self._clock()
+        active_entitlement = is_unexpired_pro(payload, now)
         if not valid_signature or not active_entitlement:
             return False
         if self._verification_available:
             return True
-        return self._clock() - cached_at <= timedelta(days=self._offline_days)
+        cache_age = now - cached_at
+        return timedelta() <= cache_age <= timedelta(days=self._offline_days)
 
     def require_pro(self) -> None:
         """Raise a stable exception unless the current state grants Pro."""

@@ -15,6 +15,7 @@ from monitor_guard.analysis import find_orphaned as analyse_orphaned
 from monitor_guard.analysis import find_unmonitored as analyse_unmonitored
 from monitor_guard.discovery import DiscoveryResult, discover_jobs
 from monitor_guard.healthchecks import HealthchecksAdapter, HealthchecksAuthenticationError, HealthchecksTransportError
+from monitor_guard.license_service import ProEntitlementRequiredError
 from monitor_guard.models import (
     ChecksData,
     EmptyData,
@@ -238,7 +239,7 @@ class MonitorGuardService:
 
     def _require_pro(self) -> None:
         if self._license_service is None:
-            return
+            raise ProEntitlementRequiredError("an active Pro entitlement is required")
         require_pro = getattr(self._license_service, "require_pro", None)
         if require_pro is None:
             raise RuntimeError("license service does not support Pro entitlement checks")

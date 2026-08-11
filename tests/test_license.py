@@ -4,8 +4,10 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from guard_core.entitlement import EntitlementPayload
+from monitor_guard.discovery import DiscoveryResult
 from monitor_guard.license_crypto import sign_entitlement
 from monitor_guard.license_service import LicenseService, ProEntitlementRequired
+from monitor_guard.models import Job
 from monitor_guard.service import MonitorGuardService
 
 
@@ -118,6 +120,49 @@ def test_offline_grace_never_overrides_an_expired_entitlement(key_pair: tuple[by
     )
 
     assert offline.is_pro() is False
+
+
+def test_offline_grace_fails_closed_after_a_clock_rollback(key_pair: tuple[bytes, bytes], tmp_path: object) -> None:
+    """Treating a negative cache age as grace eligibility must fail this test."""
+    private_key_pem, public_key_pem = key_pair
+    cached_at = datetime(2026, 8, 8, tzinfo=UTC)
+    service = LicenseService(tmp_path / "license.db", public_key_pem, clock=lambda: cached_at)  # type: ignore[operator]
+    service.cache_verified_entitlement(_signed_pro(private_key_pem, expires_at=datetime(2026, 9, 1, tzinfo=UTC)))
+    offline = LicenseService(
+        tmp_path / "license.db",  # type: ignore[operator]
+        public_key_pem,
+        verification_available=False,
+        clock=lambda: datetime(2026, 8, 1, tzinfo=UTC),
+    )
+
+    assert offline.is_pro() is False
+
+
+def test_default_service_apply_cannot_bypass_the_pro_gate(tmp_path: object) -> None:
+    """Returning from the absent-license branch must fail this test."""
+    writes: list[str] = []
+    job = Job(
+        id="backup",
+        kind="cron",
+        scope="user",
+        owner="alice",
+        source="crontab",
+        schedule="0 * * * *",
+        command_redacted="[REDACTED_COMMAND]",
+        enabled=True,
+        parse_status="ok",
+    )
+    service = MonitorGuardService(
+        discovery_adapter=lambda **_: DiscoveryResult([job], []),
+        healthchecks_adapter=lambda **_: [],
+        healthchecks_create_adapter=lambda candidate, **_kwargs: writes.append(candidate.id),
+        db_path=tmp_path / "license.db",  # type: ignore[operator]
+    )
+
+    result = service.create_missing_check([job.id], apply=True)
+
+    assert result.status == "error"
+    assert writes == []
 
 
 def test_sqlite_cache_never_contains_raw_license_or_private_key(

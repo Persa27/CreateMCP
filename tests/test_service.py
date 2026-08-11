@@ -134,6 +134,11 @@ def test_cli_and_mcp_dispatch_the_same_service_result(service: MonitorGuardServi
 def test_apply_executes_write_only_for_requested_unmonitored_job(tmp_path: object) -> None:
     """Removing the explicit apply branch or its tag guard must fail this test."""
     writes: list[str] = []
+
+    class ProLicense:
+        def require_pro(self) -> None:
+            return None
+
     service = MonitorGuardService(
         discovery_adapter=lambda **_: DiscoveryResult([_job()], []),
         healthchecks_adapter=lambda **_: [
@@ -148,6 +153,7 @@ def test_apply_executes_write_only_for_requested_unmonitored_job(tmp_path: objec
             )
         ],
         healthchecks_create_adapter=lambda job, **_kwargs: writes.append(job.id),
+        license_service=ProLicense(),
         db_path=tmp_path / "test.db",  # type: ignore[operator]
     )
 
