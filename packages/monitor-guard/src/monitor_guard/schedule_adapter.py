@@ -1,5 +1,6 @@
 """Parse schedules without executing the jobs they describe."""
 
+import os
 import re
 import subprocess
 from collections.abc import Callable
@@ -23,7 +24,9 @@ def parse_cron_expression(expr: str) -> dict[str, Any]:
 
 
 def _systemd_analyze_runner(argv: list[str]) -> tuple[int, str, str]:
-    completed = subprocess.run(argv, check=False, capture_output=True, text=True)
+    environment = dict(os.environ)
+    environment["TZ"] = "UTC"
+    completed = subprocess.run(argv, check=False, capture_output=True, text=True, env=environment)
     return completed.returncode, completed.stdout, completed.stderr
 
 
@@ -80,9 +83,12 @@ def _parse_systemd_occurrences(output: str) -> list[datetime]:
         r"\s*(?P<zone>Z|UTC|[+-]\d{2}:\d{2})?\s*$"
     )
     for raw_line in output.splitlines():
-        match = pattern.match(raw_line.strip())
-        if match is None:
+        line = raw_line.strip()
+        if not (line.startswith("Next elapse:") or line.startswith("Iter. #")):
             continue
+        match = pattern.match(line)
+        if match is None:
+            raise ValueError("systemd-analyze must emit UTC, Z, or numeric-offset timestamps")
         zone = match.group("zone")
         timestamp = match.group("stamp").replace(" ", "T")
         if zone is None:

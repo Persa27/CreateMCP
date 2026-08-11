@@ -1,5 +1,7 @@
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
+import monitor_guard.schedule_adapter as schedule_adapter
 import pytest
 from monitor_guard.schedule_adapter import (
     next_occurrences,
@@ -118,3 +120,30 @@ def test_systemd_occurrences_exclude_base_time_and_treat_naive_as_utc() -> None:
     )
 
     assert result == [datetime(2028, 3, 1, 12, 0, tzinfo=UTC)]
+
+
+def test_production_systemd_runner_preserves_environment_and_forces_utc(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+    monkeypatch.setenv("MONITOR_GUARD_TEST_ENV", "preserved")
+    monkeypatch.setattr(
+        schedule_adapter.subprocess,
+        "run",
+        lambda *args, **kwargs: seen.update({"args": args, "kwargs": kwargs})
+        or SimpleNamespace(returncode=0, stdout="UTC fixture", stderr=""),
+    )
+
+    schedule_adapter._systemd_analyze_runner(["systemd-analyze", "calendar", "*-*-*"])
+
+    environment = seen["kwargs"]["env"]  # type: ignore[index]
+    assert environment["MONITOR_GUARD_TEST_ENV"] == "preserved"  # type: ignore[index]
+    assert environment["TZ"] == "UTC"  # type: ignore[index]
+
+
+def test_systemd_named_timezone_output_fails_explicitly() -> None:
+    with pytest.raises(ValueError, match="UTC, Z, or numeric-offset"):
+        next_occurrences(
+            "*-*-* 12:00:00",
+            "systemd",
+            1,
+            systemd_runner=lambda _: (0, "Next elapse: Tue 2028-02-29 12:00:00 JST\n", ""),
+        )
