@@ -1,0 +1,30 @@
+[project]
+name = "guard-suite-workspace"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv.workspace]
+members = ["packages/guard-core", "packages/monitor-guard", "packages/analytics-backend"]
+
+[dependency-groups]
+dev = [
+  "pytest>=9.0.3,<10", "pytest-cov>=6,<7", "pytest-asyncio>=1,<2",
+  "pytest-httpx>=0.35,<1", "ruff>=0.9,<1", "mypy>=1.14,<2",
+  "pip-audit>=2.7,<3", "jsonschema>=4.23,<5",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"

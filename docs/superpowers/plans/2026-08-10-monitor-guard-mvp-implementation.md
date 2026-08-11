@@ -36,6 +36,8 @@ guard-suite/
 - 未完成の実装マーカーを禁止し、実コードのみをcommitする
 - 各TaskはRED → FAIL確認 → 実装 → PASS → 静的検査 → commitの順で完了させる
 - `uv.lock`を追跡し、ローカルとCIで同一依存を同期する
+- セキュリティ下限としてpytestは`>=9.0.3,<10`、cryptographyは`>=46.0.7,<51`を維持する
+- `uv.lock`は手編集せず、依存変更後に`uv lock`で再生成する
 
 ---
 
@@ -257,7 +259,7 @@ members = ["packages/guard-core", "packages/monitor-guard", "packages/analytics-
 
 [dependency-groups]
 dev = [
-  "pytest>=8.3,<9", "pytest-cov>=6,<7", "pytest-asyncio>=0.25,<1",
+  "pytest>=9.0.3,<10", "pytest-cov>=6,<7", "pytest-asyncio>=1,<2",
   "pytest-httpx>=0.35,<1", "ruff>=0.9,<1", "mypy>=1.14,<2",
   "pip-audit>=2.7,<3", "jsonschema>=4.23,<5",
 ]
@@ -288,7 +290,7 @@ build-backend = "hatchling.build"
 name = "monitor-guard"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["guard-core", "httpx>=0.28,<1", "typer>=0.15,<1", "mcp>=1.2,<2", "croniter>=6,<7", "cryptography>=44,<46"]
+dependencies = ["guard-core", "httpx>=0.28,<1", "typer>=0.15,<1", "mcp>=1.2,<2", "croniter>=6,<7", "cryptography>=46.0.7,<51"]
 [tool.uv.sources]
 guard-core = { workspace = true }
 [tool.hatch.build.targets.wheel]
