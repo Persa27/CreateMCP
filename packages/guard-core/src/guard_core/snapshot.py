@@ -77,6 +77,20 @@ class Snapshot(BaseModel):
     completeness: Literal["complete", "incomplete"]
 
 
+def content_hash_for_resources(resources: tuple[NormalizedResource, ...] | list[NormalizedResource]) -> str:
+    """Compute the canonical resource hash used to validate a snapshot's provenance."""
+    ordered = sorted(
+        resources,
+        key=lambda resource: (
+            resource.resource_kind,
+            resource.resource_id,
+            canonical_json(resource.payload),
+        ),
+    )
+    canonical_resources = canonical_json([resource.model_dump(mode="json") for resource in ordered])
+    return f"sha256:{compute_sha256(canonical_resources.encode('utf-8'))}"
+
+
 def capture(
     resources: list[NormalizedResource],
     label: str,
@@ -95,8 +109,7 @@ def capture(
             canonical_json(resource.payload),
         )
     )
-    canonical_resources = canonical_json([resource.model_dump(mode="json") for resource in frozen_resources])
-    content_hash = f"sha256:{compute_sha256(canonical_resources.encode('utf-8'))}"
+    content_hash = content_hash_for_resources(frozen_resources)
     return Snapshot(
         id=str(uuid4()),
         captured_at=captured_at,

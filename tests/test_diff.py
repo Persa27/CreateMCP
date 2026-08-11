@@ -66,14 +66,17 @@ def test_compare_distinguishes_resources_with_the_same_id_but_different_kinds() 
     assert diff.changed == []
 
 
-def test_compare_uses_resource_content_not_snapshot_metadata_to_detect_changes() -> None:
-    """Different capture IDs and labels alone do not represent configuration drift."""
+def test_compare_uses_a_verified_equal_content_hash_fast_path() -> None:
+    """Valid snapshots with equal canonical resource hashes have no configuration drift."""
     from guard_core.diff import compare
 
     resources = [NormalizedResource(resource_id="backup", resource_kind="scheduled_job", payload={"schedule": "daily"})]
 
-    diff = compare(_snapshot(resources, "before"), _snapshot(resources, "after"))
+    before = _snapshot(resources, "before")
+    after = _snapshot(resources, "after")
+    diff = compare(before, after)
 
+    assert before.content_hash == after.content_hash
     assert diff.added == []
     assert diff.removed == []
     assert diff.changed == []
@@ -130,6 +133,28 @@ def test_compare_retains_distinct_cross_kind_references_with_the_same_id() -> No
     ]
 
 
+def test_compare_redacts_canaries_from_all_public_labels_and_identifiers() -> None:
+    """No public diff field may disclose a secret embedded in metadata or identity labels."""
+    from guard_core.diff import compare
+
+    canary = "leak-987654"
+    before = _snapshot([], f"before --token {canary}").model_copy(update={"id": f"before-{canary}"})
+    after = _snapshot(
+        [
+            NormalizedResource(
+                resource_id=f"job-{canary}",
+                resource_kind=f"kind-{canary}",
+                payload={"schedule": "daily"},
+            )
+        ],
+        f"after --api-key {canary}",
+    ).model_copy(update={"id": f"after-{canary}"})
+
+    diff = compare(before, after)
+
+    assert canary not in str(diff.model_dump(mode="json"))
+
+
 def test_capture_rejects_duplicate_composite_resource_identities() -> None:
     """Capture refuses an ambiguous snapshot instead of letting diff silently overwrite it."""
     duplicate = NormalizedResource(resource_id="shared", resource_kind="scheduled_job", payload={"schedule": "daily"})
@@ -138,8 +163,8 @@ def test_capture_rejects_duplicate_composite_resource_identities() -> None:
         _snapshot([duplicate, duplicate], "invalid")
 
 
-def test_compare_treats_matching_content_hashes_as_unchanged() -> None:
-    """A matching trusted snapshot hash is the fast path before field-level comparison."""
+def test_compare_rejects_a_snapshot_with_resources_that_do_not_match_its_content_hash() -> None:
+    """A caller cannot forge an equal hash to suppress resource-level drift."""
     from guard_core.diff import compare
 
     before = _snapshot(
@@ -155,6 +180,5 @@ def test_compare_treats_matching_content_hashes_as_unchanged() -> None:
         }
     )
 
-    diff = compare(before, inconsistent_after)
-
-    assert diff.changed == []
+    with pytest.raises(ValueError, match="content_hash does not match resources"):
+        compare(before, inconsistent_after)
