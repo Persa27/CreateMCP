@@ -17,8 +17,12 @@ from monitor_guard.discovery import DiscoveryResult, discover_jobs
 from monitor_guard.healthchecks import HealthchecksAdapter, HealthchecksAuthenticationError, HealthchecksTransportError
 from monitor_guard.license_service import ProEntitlementRequiredError
 from monitor_guard.models import (
+    ApplyData,
     ChecksData,
+    DiffData,
     EmptyData,
+    GraceData,
+    HistoryData,
     JobsData,
     PlanData,
     PlanItem,
@@ -116,6 +120,9 @@ class MonitorGuardService:
 
     def snapshot(self, label: str) -> RunResult[Any]:
         try:
+            self._require_pro()
+            if self._history_service is None:
+                raise RuntimeError("history service is not configured")
             discovered = self._discover(scope=None, source_filters=None)
             checks = self._checks(project_filters=None)
             snapshot = capture_monitor_snapshot(
@@ -125,7 +132,14 @@ class MonitorGuardService:
                 captured_at=self._clock(),
                 completeness="incomplete" if discovered.incomplete_reasons else "complete",
             )
-            self._snapshots[snapshot.id] = snapshot
+            run_id = self._run_id_factory()
+            self._history_service.cleanup_old(90)
+            self._history_service.save_snapshot(snapshot, str(run_id))
+            self._history_service.save_event(
+                "snapshot",
+                {"snapshot_id": snapshot.id, "content_hash": snapshot.content_hash},
+                occurred_at=self._clock(),
+            )
             return self._result(
                 data=SnapshotData(snapshot_id=snapshot.id, content_hash=snapshot.content_hash),
                 incomplete_reasons=discovered.incomplete_reasons,
@@ -135,10 +149,12 @@ class MonitorGuardService:
 
     def diff(self, from_id: str, to_id: str) -> RunResult[Any]:
         try:
-            before, after = self._snapshots[from_id], self._snapshots[to_id]
+            self._require_pro()
+            if self._history_service is None:
+                raise RuntimeError("history service is not configured")
+            before = self._history_service.get_snapshot(from_id)
+            after = self._history_service.get_snapshot(to_id)
             difference = compare(before, after)
-            from monitor_guard.models import DiffData
-
             return self._result(
                 data=DiffData(
                     from_snapshot_id=difference.from_snapshot_id,
@@ -153,6 +169,7 @@ class MonitorGuardService:
 
     def find_orphaned(self, policy: dict[str, Any]) -> RunResult[Any]:
         try:
+            self._require_pro()
             discovered = self._discover(scope=None, source_filters=None)
             findings = analyse_orphaned(
                 discovered.jobs, self._checks(project_filters=None), policy, snapshot_id=str(self._run_id_factory())
@@ -178,6 +195,22 @@ class MonitorGuardService:
                 if any(jobs[job_id].parse_status != "ok" for job_id in selected_ids):
                     raise RuntimeError("apply requires parseable schedules")
                 self._require_pro()
+                if self._apply_service is not None:
+                    outcome = self._apply_service.create_missing_check(
+                        [jobs[job_id] for job_id in selected_ids], apply=True, grace_seconds=3600
+                    )
+                    data = ApplyData(
+                        apply=True,
+                        planned=len(selected_ids),
+                        created=int(outcome["created"]),
+                        skipped=len(outcome["skipped"]),
+                    )
+                    result = self._result(data=data)
+                    if self._history_service is not None:
+                        self._history_service.save_event(
+                            "apply", result.model_dump(mode="json"), occurred_at=self._clock()
+                        )
+                    return result
                 if self._create_check is None:
                     raise RuntimeError("healthchecks_create_adapter is required for apply")
                 existing_tags = {tag for check in self._checks(project_filters=None) for tag in check.tags}
@@ -189,14 +222,39 @@ class MonitorGuardService:
             return self._error_result(error)
 
     def history(self, since: str | None = None, limit: int = 100) -> RunResult[Any]:
-        return self._delegate("history", since=since, limit=limit)
+        try:
+            if self._history_service is None:
+                raise RuntimeError("history service is not configured")
+            return self._result(data=HistoryData(events=self._history_service.list(since=since, limit=limit)))
+        except Exception as error:
+            return self._error_result(error)
 
     def suggest_grace(self, job_id: str, multiplier: float) -> RunResult[Any]:
-        return self._delegate("suggest_grace", job_id=job_id, multiplier=multiplier)
+        try:
+            self._require_pro()
+            if self._grace_service is None:
+                raise RuntimeError("grace service is not configured")
+            jobs = {job.id: job for job in self._discover(scope=None, source_filters=None).jobs}
+            job = jobs[job_id]
+            proposal = self._grace_service.suggest(job, multiplier=multiplier, after=self._clock())
+            return self._result(
+                data=GraceData(
+                    job_id=job_id,
+                    interval_seconds=proposal["interval_seconds"],
+                    grace_seconds=proposal["grace_seconds"],
+                    rationale="next two UTC occurrences × multiplier",
+                )
+            )
+        except Exception as error:
+            return self._error_result(error)
 
     def ci_gate(self, policy: dict[str, Any], report_format: str | None = None) -> RunResult[Any]:
-        result = self.find_unmonitored(policy)
-        return result if result.status != "complete" else result.model_copy(update={"exit_code": 0})
+        try:
+            self._require_pro()
+            result = self.find_unmonitored(policy)
+            return result if result.status != "complete" else result.model_copy(update={"exit_code": 0})
+        except Exception as error:
+            return self._error_result(error)
 
     def _checks(self, project_filters: list[str] | None) -> list[Any]:
         if self._list_checks_adapter is not None:
