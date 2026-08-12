@@ -92,7 +92,7 @@ def test_next_occurrences_systemd_uses_systemd_analyze_command() -> None:
         [
             "systemd-analyze",
             "calendar",
-            "--base-time=2028-02-29T00:00:00+00:00",
+            "--base-time=2028-02-29 00:00:00 UTC",
             "--iterations=2",
             "*-*-* 12:00:00",
         ]

@@ -33,7 +33,8 @@ def _systemd_analyze_runner(argv: list[str]) -> tuple[int, str, str]:
 def _systemd_command(expr: str, count: int = 2, base: datetime | None = None) -> list[str]:
     command = ["systemd-analyze", "calendar"]
     if base is not None:
-        command.append(f"--base-time={base.astimezone(UTC).isoformat()}")
+        base_utc = base.astimezone(UTC)
+        command.append(f"--base-time={base_utc.strftime('%Y-%m-%d %H:%M:%S')} UTC")
     return [*command, f"--iterations={count}", expr]
 
 
