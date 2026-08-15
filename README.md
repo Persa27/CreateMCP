@@ -16,3 +16,7 @@ uv run pytest -q
 ```
 
 Use `scripts/dev-host.sh` on the host. Use `scripts/dev-wsl.sh` from the WSL ext4 filesystem; it intentionally rejects `/mnt/*` paths.
+
+## Product site
+
+The bilingual MonitorGuard product site lives in `site/`. Use `/ja/` for Japanese and `/en/` for English.
